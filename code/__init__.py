@@ -1,3 +1,3 @@
-from core import run_main
+from .core import run_main
 
 __all__ = ["run_main"]

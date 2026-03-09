@@ -4,7 +4,7 @@
     {
       "type": "Feature",
       "properties": {
-        "DESIGNATOR": "ESMM54",
+        "DESIGNATOR": "ESMM 54",
         "LOWER_LIMIT_VALUE": 285,
         "UPPER_LIMIT_VALUE": 660
       },

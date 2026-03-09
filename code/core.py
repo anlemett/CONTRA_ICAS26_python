@@ -4,11 +4,11 @@ from datetime import datetime, timedelta, timezone
 
 import numpy as np
 
-from config import Settings
-from flows import Flow, flows_sector_k, wij_ini, wj
-from io_data import build_adjacent_sectors, build_main_sector, get_contrail_polygons, read_trajectories
-from mincut import wmincut_wrapper
-from traffic import p_in_out
+from .config import Settings
+from .flows import Flow, flows_sector_k, wij_ini, wj
+from .io_data import build_adjacent_sectors, build_main_sector, get_contrail_polygons, read_trajectories
+from .mincut import wmincut_wrapper
+from .traffic import p_in_out
 
 
 def _ascr_k(

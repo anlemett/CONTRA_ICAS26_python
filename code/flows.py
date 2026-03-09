@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 from shapely.geometry import LineString, Point
 
-from geo import (
+from .geo import (
     Flow,
     all_triplets,
     combinations2,
@@ -13,7 +13,7 @@ from geo import (
     sector_and_adjacent_polygons,
     top_bottom_index,
 )
-from mincut import omincut
+from .mincut import omincut
 
 
 def flows_sector_k(k: int, main_sectors: list[list[dict]], adjacent_sectors: list[list[dict]]) -> tuple[list, np.ndarray, list[list[Flow]]]:

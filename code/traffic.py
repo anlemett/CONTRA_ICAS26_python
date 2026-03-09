@@ -6,7 +6,7 @@ import numpy as np
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-from io_data import Aircraft
+from .io_data import Aircraft
 
 
 @dataclass
