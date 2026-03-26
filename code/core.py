@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
 import numpy as np
 
 from .config import Settings
-from .flows import Flow, flows_sector_k, wij_ini, wj
+from .flows import Flow, flows_sector_k, trajectories_for_triplet, wij_ini, wj
 from .io_data import build_adjacent_sectors, build_main_sector, get_contrail_polygons, read_trajectories
 from .mincut import wmincut_wrapper
 from .traffic import p_in_out
@@ -13,11 +13,16 @@ from .traffic import p_in_out
 
 def _ascr_k(
     sector_ab: list,
+    adjacent_ab: list[list[tuple[str, object]]],
     flows_j: list[list[Flow]],
     weather_polygons_t,
     wij: np.ndarray,
+    p_in: np.ndarray,
+    p_out: np.ndarray,
+    aircraft_in,
     a_band: np.ndarray,
     t_index: int,
+    time_label: str,
     settings: Settings,
     triplets: list[tuple[int, int, int]],
 ) -> float:
@@ -37,44 +42,62 @@ def _ascr_k(
             if flow_match is None:
                 continue
 
-            if weather_polygons_t:
-                polys = [w.polygon for w in weather_polygons_t]
-                wmin = wmincut_wrapper(
-                    sector_polygon=sector_ab[i],
-                    t_edge=flow_match.T,
-                    b_edge=flow_match.B,
-                    cost_polygons=polys,
-                    h=float(h),
-                    t_index=t_index + 1,
-                    plot_mincut=settings.plot_mincut,
-                    plot_mincut_fl=settings.plot_mincut_fl,
-                    output_root=settings.output_root,
-                    nowcast=settings.nowcast,
+            flow_trajectories = []
+            if settings.plot_mincut and settings.plot_mincut_trajectories:
+                flow_trajectories = trajectories_for_triplet(
+                    t_ini=settings.analysis_start_utc.timestamp() + settings.minute_offsets[t_index] * 60,
+                    t_fin=(settings.analysis_start_utc.timestamp() + settings.minute_offsets[t_index] * 60) + 3600,
+                    p_in=p_in,
+                    p_out=p_out,
+                    aircraft_in=aircraft_in,
+                    a_band=a_band,
+                    flows_j=flows_j,
+                    target_triplet=flow_match.triplet,
                 )
-                afcr = wmin / flow_match.omincut if flow_match.omincut > 0 else np.nan
-            else:
-                afcr = 1.0
 
+            wmin = wmincut_wrapper(
+                sector_polygon=sector_ab[i],
+                adjacent_sectors=adjacent_ab[i],
+                t_edge=flow_match.T,
+                b_edge=flow_match.B,
+                cost_obstacles=weather_polygons_t,
+                flow_trajectories=flow_trajectories,
+                h=float(h),
+                t_index=t_index + 1,
+                time_label=time_label,
+                plot_mincut=settings.plot_mincut,
+                plot_mincut_fl=settings.plot_mincut_fl,
+                plot_mincut_trajectories=settings.plot_mincut_trajectories,
+                plot_contrail_dots=settings.plot_contrail_dots,
+                output_root=settings.output_root,
+                nowcast=settings.nowcast,
+            )
+            afcr = wmin / flow_match.omincut if flow_match.omincut > 0 else np.nan
             m[i, j] = afcr * wij[i, j]
 
     return float(np.nansum(m))
 
 
 def run_main(settings: Settings):
-    t0 = datetime(2024, 1, 28, 18, 0, 0, tzinfo=timezone.utc)
-    minute_vec = [0, 60]
-
-    t_vec_ini = [t0 + timedelta(minutes=m) for m in minute_vec]
+    t_vec_ini = [settings.analysis_start_utc + timedelta(minutes=m) for m in settings.minute_offsets]
     t_vec_fin = [t + timedelta(hours=1) for t in t_vec_ini]
 
-    main_sectors = build_main_sector(settings.data_dir, settings.target_fl)
-    sector_names = [main_sectors[0][0]["properties"].get("DESIGNATOR", "ESMM31")]
-    sector_time = [1, 2]
-    sector_data = [main_sectors[0], main_sectors[0]]
+    main_sectors = build_main_sector(settings.data_dir, settings.target_fl, settings.main_sector_filename)
+    sector_names = [main_sectors[0][0]["properties"].get("DESIGNATOR", settings.main_sector_filename.replace('.geojson', ''))]
+    sector_time = settings.sector_time
+    sector_data = [main_sectors[0] for _ in sector_time]
 
-    adjacent_sectors = build_adjacent_sectors(settings.data_dir)
-    weather = get_contrail_polygons(settings.target_fl, settings.target_fl, t0, t_vec_fin[-1], settings.data_dir)
-    aircraft = read_trajectories(settings.data_dir)
+    adjacent_sectors = build_adjacent_sectors(settings.data_dir, settings.adjacent_sector_filenames)
+    weather = get_contrail_polygons(
+        settings.target_fl,
+        settings.target_fl,
+        settings.analysis_start_utc,
+        t_vec_fin[-1],
+        settings.data_dir,
+        settings.cost_filename,
+        settings.cost_threshold,
+    )
+    aircraft = read_trajectories(settings.data_dir, settings.trajectory_filename)
 
     n_t = len(weather)
     ascr = [np.full((n_t, 1), np.nan)]
@@ -84,18 +107,25 @@ def run_main(settings: Settings):
     triplets: list[tuple[int, int, int]] = []
 
     sector_ab = []
+    adjacent_ab: list[list[tuple[str, object]]] = []
     a_band = np.array([])
     flows_j: list[list[Flow]] = []
     p_in = np.empty((0, 4))
     p_out = np.empty((0, 4))
+    ac_in = []
+
+    time_labels = [
+        f"{t_vec_ini[i].strftime('%H%M')}-{t_vec_fin[i].strftime('%H%M')}UTC"
+        for i in range(len(t_vec_ini))
+    ]
 
     for t in range(n_t):
         hour_slot = sector_time[min(t, len(sector_time) - 1)]
         if hour_slot != sectors_t:
             sectors_t = hour_slot
             sector_data_t = [sector_data[sectors_t - 1]]
-            sector_ab, a_band, flows_j = flows_sector_k(0, sector_data_t, adjacent_sectors)
-            p_in, p_out, _ = p_in_out(aircraft, sector_ab, a_band)
+            sector_ab, adjacent_ab, a_band, flows_j = flows_sector_k(0, sector_data_t, adjacent_sectors)
+            p_in, p_out, ac_in = p_in_out(aircraft, sector_ab, a_band)
 
             if not triplets:
                 wij_prev, triplets = wij_ini(flows_j)
@@ -116,11 +146,16 @@ def run_main(settings: Settings):
         if triplets:
             ascr[0][t, 0] = _ascr_k(
                 sector_ab=sector_ab,
+                adjacent_ab=adjacent_ab,
                 flows_j=flows_j,
                 weather_polygons_t=weather[t],
                 wij=wij,
+                p_in=p_in,
+                p_out=p_out,
+                aircraft_in=ac_in,
                 a_band=a_band,
                 t_index=t,
+                time_label=time_labels[t],
                 settings=settings,
                 triplets=triplets,
             )
@@ -130,4 +165,3 @@ def run_main(settings: Settings):
         wij_prev = wij
 
     return ascr, sector_names, sector_time, sector_data
-

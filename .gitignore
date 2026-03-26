@@ -2,5 +2,15 @@
 __pycache__/
 *.pyc
 figures/
+figures_contours/
 
 data_raw/*.pdf
+data_raw/Finland/*.pdf
+data_raw/Norway/*.pdf
+data_raw/Sweden/*.pdf
+data_raw/weather/*.csv
+data_raw/weather/*.parquet
+code_input/NORTH/*.csv
+code_input/SOUTH/*.csv
+aux_scripts/*.csv
+aux_scripts/*.png

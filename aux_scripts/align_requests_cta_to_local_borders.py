@@ -35,7 +35,8 @@ def load_mask_union(north_dir: Path, south_dir: Path, include_south: bool, inclu
     files: list[Path] = []
 
     # ESOS and Finnish ACC sectors (prefer aligned versions when present).
-    files.extend(sorted(north_dir.glob("ESOS*.geojson")))
+    for pattern in ("ESOS*.geojson", "Silver*.geojson"):
+        files.extend(sorted(north_dir.glob(pattern)))
     aligned_ef = sorted(north_dir.glob("EF_ACC_SECT_*_ALIGNED_TO_ESOS.geojson"))
     if aligned_ef:
         files.extend(aligned_ef)
@@ -84,7 +85,7 @@ def main() -> None:
         "--north-dir",
         type=Path,
         default=Path("code_input/NORTH"),
-        help="Directory with local NORTH sectors (ESOS/EF_ACC).",
+        help="Directory with local NORTH sectors (ESOS/Silver/EF_ACC).",
     )
     parser.add_argument(
         "--south-dir",
@@ -153,4 +154,6 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
 

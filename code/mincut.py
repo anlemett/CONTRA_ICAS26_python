@@ -7,9 +7,27 @@ import matplotlib.pyplot as plt
 import matplotlib.patheffects as pe
 import networkx as nx
 import numpy as np
-from shapely.geometry import LineString, Polygon
+from shapely.geometry import LineString, Point, Polygon
 
 _PLOT_COUNTER = 0
+
+
+_KOBENHAVN_COLORS = {
+    "KOBENHAVN CTA UA": "#ef9a9a",
+    "KOBENHAVN CTA UC": "#90caf9",
+    "KOBENHAVN CTA UV": "#a5d6a7",
+    "KOBENHAVN UA": "#ef9a9a",
+    "KOBENHAVN UC": "#90caf9",
+    "KOBENHAVN UV": "#a5d6a7",
+}
+
+
+def _adjacent_style(name: str, index: int) -> tuple[str, float]:
+    if name in _KOBENHAVN_COLORS:
+        return _KOBENHAVN_COLORS[name], 0.45
+    palette = plt.get_cmap("tab20")
+    rgba = palette(index % 20)
+    return rgba, 0.20
 
 
 def spherical_to_eq_azimuth(lat: np.ndarray, lon: np.ndarray, lat_c: float, lon_c: float) -> tuple[np.ndarray, np.ndarray]:
@@ -98,16 +116,21 @@ def boundary_to_boundary_distance(poly1: np.ndarray, poly2: np.ndarray) -> tuple
     return d_best, p1_best, p2_best
 
 
+def _project_xy(lat: np.ndarray, lon: np.ndarray, lat_c: float, lon_c: float) -> tuple[np.ndarray, np.ndarray]:
+    north, east = spherical_to_eq_azimuth(lat, lon, lat_c, lon_c)
+    return east, north
+
+
 def _project_polygon(poly: Polygon, lat_c: float, lon_c: float) -> np.ndarray:
     coords = np.asarray(poly.exterior.coords[:-1], dtype=float)
-    x, y = spherical_to_eq_azimuth(coords[:, 1], coords[:, 0], lat_c, lon_c)
+    x, y = _project_xy(coords[:, 1], coords[:, 0], lat_c, lon_c)
     return np.column_stack([x, y])
 
 
 def omincut(sector_polygon: Polygon, t_edge: np.ndarray, b_edge: np.ndarray) -> float:
     c = sector_polygon.centroid
-    tx, ty = spherical_to_eq_azimuth(t_edge[:, 1], t_edge[:, 0], c.y, c.x)
-    bx, by = spherical_to_eq_azimuth(b_edge[:, 1], b_edge[:, 0], c.y, c.x)
+    tx, ty = _project_xy(t_edge[:, 1], t_edge[:, 0], c.y, c.x)
+    bx, by = _project_xy(b_edge[:, 1], b_edge[:, 0], c.y, c.x)
     d, _, _ = boundary_to_boundary_distance(np.column_stack([bx, by]), np.column_stack([tx, ty]))
     return d
 
@@ -129,8 +152,8 @@ def _polyline_intersects(a: np.ndarray, b: np.ndarray) -> bool:
 
 def _prepare_graph(sector_polygon: Polygon, t_edge: np.ndarray, b_edge: np.ndarray, weather_polygons: list[Polygon], nowcast: bool):
     c = sector_polygon.centroid
-    tx, ty = spherical_to_eq_azimuth(t_edge[:, 1], t_edge[:, 0], c.y, c.x)
-    bx, by = spherical_to_eq_azimuth(b_edge[:, 1], b_edge[:, 0], c.y, c.x)
+    tx, ty = _project_xy(t_edge[:, 1], t_edge[:, 0], c.y, c.x)
+    bx, by = _project_xy(b_edge[:, 1], b_edge[:, 0], c.y, c.x)
     t_xy = np.column_stack([tx, ty])
     b_xy = np.column_stack([bx, by])
 
@@ -182,14 +205,15 @@ def wmincut(sector_polygon: Polygon, t_edge: np.ndarray, b_edge: np.ndarray, wea
     return path, length, t_xy, b_xy, weather_xy, edges, weights, ng
 
 
-def wmincut_wrapper(sector_polygon: Polygon, t_edge: np.ndarray, b_edge: np.ndarray, cost_polygons: list[Polygon], h: float, t_index: int, plot_mincut: bool, plot_mincut_fl: int | None, output_root: Path, nowcast: bool) -> float:
+def wmincut_wrapper(sector_polygon: Polygon, adjacent_sectors, t_edge: np.ndarray, b_edge: np.ndarray, cost_obstacles, flow_trajectories, h: float, t_index: int, time_label: str, plot_mincut: bool, plot_mincut_fl: int | None, plot_mincut_trajectories: bool, plot_contrail_dots: bool, output_root: Path, nowcast: bool) -> float:
+    cost_polygons = [w.polygon for w in cost_obstacles]
     path, length, t_xy, b_xy, weather_xy, edges, weights, ng = wmincut(sector_polygon, t_edge, b_edge, cost_polygons, nowcast=nowcast)
 
     do_plot = plot_mincut and (plot_mincut_fl is None or int(h) == int(plot_mincut_fl))
     if not do_plot:
         return length
 
-    out_dir = output_root / str(t_index)
+    out_dir = output_root / time_label / f"FL{int(round(h))}"
     out_dir.mkdir(parents=True, exist_ok=True)
     global _PLOT_COUNTER
     _PLOT_COUNTER += 1
@@ -198,11 +222,46 @@ def wmincut_wrapper(sector_polygon: Polygon, t_edge: np.ndarray, b_edge: np.ndar
     fig, ax = plt.subplots(figsize=(8, 8))
     c = sector_polygon.centroid
     sp = _project_polygon(sector_polygon, c.y, c.x)
+    for idx, (adj_name, adj_poly) in enumerate(adjacent_sectors):
+        if adj_poly is None or adj_poly.is_empty:
+            continue
+        if adj_poly.geom_type == "Polygon":
+            geoms = [adj_poly]
+        elif adj_poly.geom_type == "MultiPolygon":
+            geoms = [g for g in adj_poly.geoms if g.area > 0]
+        else:
+            geoms = []
+        facecolor, alpha = _adjacent_style(adj_name, idx)
+        for geom in geoms:
+            adj_xy = _project_polygon(geom, c.y, c.x)
+            if len(adj_xy) == 0:
+                continue
+            adj_closed = np.vstack([adj_xy, adj_xy[0]])
+            ax.fill(adj_closed[:, 0], adj_closed[:, 1], facecolor=facecolor, alpha=alpha, edgecolor="none", zorder=0)
+            ax.plot(adj_closed[:, 0], adj_closed[:, 1], color="black", linewidth=1.2, zorder=1)
+
     sp_closed = np.vstack([sp, sp[0]])
     ax.fill(sp_closed[:, 0], sp_closed[:, 1], facecolor="#7fa6c6", alpha=0.35, edgecolor="none", zorder=1)
     ax.plot(sp_closed[:, 0], sp_closed[:, 1], color="black", linewidth=1.2, zorder=2)
-    ax.plot(t_xy[:, 0], t_xy[:, 1], color="blue", linewidth=2)
-    ax.plot(b_xy[:, 0], b_xy[:, 1], color="red", linewidth=2)
+
+    def plot_boundary(edge_xy: np.ndarray, color: str) -> None:
+        if len(edge_xy) == 0:
+            return
+        if len(edge_xy) == 1:
+            ax.scatter(
+                edge_xy[:, 0],
+                edge_xy[:, 1],
+                s=110,
+                c=color,
+                edgecolors="black",
+                linewidths=0.8,
+                zorder=7,
+            )
+            return
+        ax.plot(edge_xy[:, 0], edge_xy[:, 1], color=color, linewidth=2, zorder=7)
+
+    plot_boundary(t_xy, "blue")
+    plot_boundary(b_xy, "red")
 
     for w in weather_xy:
         ax.fill(
@@ -214,6 +273,53 @@ def wmincut_wrapper(sector_polygon: Polygon, t_edge: np.ndarray, b_edge: np.ndar
             alpha=0.22,
             zorder=4,
         )
+
+    hot_points_xy: list[np.ndarray] = []
+    c_sector = sector_polygon.centroid
+    for obstacle in cost_obstacles:
+        if len(obstacle.points) == 0:
+            continue
+        inside = [
+            sector_polygon.intersects(Point(float(lon), float(lat)))
+            for lon, lat in obstacle.points
+        ]
+        if not any(inside):
+            continue
+        pts = obstacle.points[np.array(inside, dtype=bool)]
+        x_pts, y_pts = _project_xy(pts[:, 1], pts[:, 0], c_sector.y, c_sector.x)
+        hot_points_xy.append(np.column_stack([x_pts, y_pts]))
+
+    if plot_contrail_dots:
+        for pts_xy in hot_points_xy:
+            ax.scatter(
+                pts_xy[:, 0],
+                pts_xy[:, 1],
+                s=12,
+                c="#7a0019",
+                edgecolors="white",
+                linewidths=0.25,
+                alpha=0.95,
+                zorder=6,
+            )
+
+    if plot_mincut_trajectories:
+        for traj in flow_trajectories:
+            if len(traj) < 2:
+                continue
+            x_traj, y_traj = _project_xy(traj[:, 1], traj[:, 0], c_sector.y, c_sector.x)
+            line, = ax.plot(
+                x_traj,
+                y_traj,
+                color="#1b1f3b",
+                linewidth=1.6,
+                alpha=0.95,
+                zorder=6,
+                solid_capstyle="round",
+            )
+            line.set_path_effects([
+                pe.Stroke(linewidth=5.2, foreground="#ffd54f", alpha=0.9),
+                pe.Normal(),
+            ])
 
     def node_poly(node_id: int) -> np.ndarray:
         if node_id == 1:

@@ -17,20 +17,36 @@ pip install -r requirements.txt
 python main_code.py
 ```
 
+Select a case explicitly when needed:
+
+```powershell
+$env:CONTRA_CASE='SOUTH'
+python main_code.py
+```
+
 ## Data folder
 
 Default input folder:
 
-`code_input` (project root, next to `code` and `figures`)
+`code_input/SOUTH` when `CONTRA_CASE` is unset
+
+Supported cases:
+
+- `SOUTH` (default)
+- `NORTH`
+
+The default input folder is resolved as:
+
+`code_input/<CONTRA_CASE>`
 
 Override via:
 
 ```powershell
-$env:CONTRA_DATA_DIR='C:\path\to\code_input'
+$env:CONTRA_DATA_DIR='C:\path\to\code_input\SOUTH'
 ```
 
 ## Outputs
 
 Mincut figures are saved to:
 
-`figures/mincut/<time_index>/`
+`figures/mincut/<CONTRA_CASE>/<time_index>/`

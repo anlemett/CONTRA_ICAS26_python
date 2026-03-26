@@ -4,9 +4,9 @@
     {
       "type": "Feature",
       "properties": {
-        "DESIGNATOR": "ESOS K2",
-        "LOWER_LIMIT_VALUE": 0,
-        "UPPER_LIMIT_VALUE": 125
+        "DESIGNATOR": "Silver 1",
+        "LOWER_LIMIT_VALUE": 125,
+        "UPPER_LIMIT_VALUE": 600
       },
       "geometry": {
         "type": "Polygon",

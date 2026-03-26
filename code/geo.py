@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -6,8 +5,8 @@ from itertools import combinations
 from typing import Iterable
 
 import numpy as np
-from shapely.geometry import LineString, Point, Polygon
-from shapely.ops import unary_union
+from shapely.geometry import LineString, MultiLineString, Point, Polygon
+from shapely.ops import linemerge, unary_union
 
 
 @dataclass
@@ -54,6 +53,58 @@ def sector_and_adjacent_polygons(
     return sectors, adj
 
 
+def active_features_at_band(sector_features: list[dict], altitude_band: float) -> list[dict]:
+    active: list[dict] = []
+    for feat in sector_features:
+        props = feat["properties"]
+        if props["LOWER_LIMIT_VALUE"] < altitude_band < props["UPPER_LIMIT_VALUE"]:
+            active.append(feat)
+    return active
+
+
+def feature_boundary_segment_coords(feature: dict) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    coords = feature["geometry"]["coordinates"]
+    geom_type = feature["geometry"].get("type", "Polygon")
+    segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    rings = []
+    if geom_type == "Polygon":
+        rings = [coords[0]]
+    elif geom_type == "MultiPolygon":
+        rings = [poly[0] for poly in coords if poly]
+    for ring in rings:
+        for idx in range(len(ring) - 1):
+            segments.append(
+                (
+                    (float(ring[idx][0]), float(ring[idx][1])),
+                    (float(ring[idx + 1][0]), float(ring[idx + 1][1])),
+                )
+            )
+    return segments
+
+
+def shared_boundary_segments_from_features(
+    sector_features: list[dict],
+    other_features: list[dict],
+    altitude_band: float,
+) -> list[LineString]:
+    sector_active = active_features_at_band(sector_features, altitude_band)
+    other_active = active_features_at_band(other_features, altitude_band)
+    if not sector_active or not other_active:
+        return []
+
+    sector_segments = set()
+    for feat in sector_active:
+        sector_segments.update(feature_boundary_segment_coords(feat))
+    sector_segments_reversed = {(end, start) for start, end in sector_segments}
+
+    shared: list[LineString] = []
+    for feat in other_active:
+        for seg_coords in feature_boundary_segment_coords(feat):
+            if seg_coords in sector_segments or seg_coords in sector_segments_reversed:
+                shared.append(LineString(seg_coords))
+    return shared
+
+
 def polygon_vertices(poly: Polygon) -> np.ndarray:
     return np.asarray(poly.exterior.coords[:-1], dtype=float)
 
@@ -66,12 +117,10 @@ def create_edge(vertices: np.ndarray, index: np.ndarray) -> np.ndarray:
     n = len(idx)
 
     if idx[0] and idx[-1] and n > 1:
-        # MATLAB equivalent:
-        # index2 = [find(diff(index)==1):n, 1:find(diff(index)==-1)]
         starts = np.where(np.diff(idx.astype(int)) == 1)[0]
         ends = np.where(np.diff(idx.astype(int)) == -1)[0]
         if len(starts) > 0 and len(ends) > 0:
-            s = int(starts[0])  # keep MATLAB's first-match behavior
+            s = int(starts[0])
             e = int(ends[0])
             order = np.r_[np.arange(s, n), np.arange(0, e + 1)]
             return vertices[order]
@@ -79,37 +128,123 @@ def create_edge(vertices: np.ndarray, index: np.ndarray) -> np.ndarray:
     return vertices[idx]
 
 
-def top_bottom_index(index_s: np.ndarray, index_d: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    n = len(index_s)
-    t_index = np.zeros(n, dtype=bool)
-    b_index = np.zeros(n, dtype=bool)
+def _geom_to_coords(geom) -> np.ndarray:
+    if geom.is_empty:
+        return np.empty((0, 2), dtype=float)
+    if isinstance(geom, LineString):
+        return np.asarray(geom.coords, dtype=float)
+    if isinstance(geom, MultiLineString):
+        merged = linemerge(geom)
+        if isinstance(merged, LineString):
+            return np.asarray(merged.coords, dtype=float)
+        geoms = list(merged.geoms) if hasattr(merged, 'geoms') else list(geom.geoms)
+        if not geoms:
+            return np.empty((0, 2), dtype=float)
+        longest = max(geoms, key=lambda g: g.length)
+        return np.asarray(longest.coords, dtype=float)
+    return np.empty((0, 2), dtype=float)
 
-    diff_s = np.diff(index_s.astype(int))
-    diff_d = np.diff(index_d.astype(int))
 
-    ini_t = np.where(diff_s == -1)[0]
-    ini_t = int(ini_t[0]) if len(ini_t) else n - 1
-    fin_t = np.where(diff_d == 1)[0]
-    fin_t = int(fin_t[0] + 1) if len(fin_t) else 0
+def shared_boundary_edge(sector_poly: Polygon, other_poly: Polygon | None) -> np.ndarray:
+    if other_poly is None:
+        return np.empty((0, 2), dtype=float)
+    inter = sector_poly.boundary.intersection(other_poly.boundary)
+    return _geom_to_coords(inter)
 
-    if ini_t <= fin_t:
-        t_index[ini_t : fin_t + 1] = True
+
+def shared_boundary_edges_from_features(
+    sector_features: list[dict],
+    other_features: list[dict],
+    altitude_band: float,
+) -> list[np.ndarray]:
+    shared_lines = shared_boundary_segments_from_features(sector_features, other_features, altitude_band)
+    if not shared_lines:
+        return []
+
+    merged_input = unary_union(shared_lines)
+    if isinstance(merged_input, LineString):
+        edges = [np.asarray(merged_input.coords, dtype=float)]
     else:
-        t_index[: fin_t + 1] = True
-        t_index[ini_t:] = True
+        merged = linemerge(merged_input)
+        if isinstance(merged, LineString):
+            edges = [np.asarray(merged.coords, dtype=float)]
+        elif isinstance(merged, MultiLineString):
+            edges = [np.asarray(line.coords, dtype=float) for line in merged.geoms if len(line.coords) >= 2]
+        else:
+            edges = []
 
-    ini_b = np.where(diff_d == -1)[0]
-    ini_b = int(ini_b[0]) if len(ini_b) else n - 1
-    fin_b = np.where(diff_s == 1)[0]
-    fin_b = int(fin_b[0] + 1) if len(fin_b) else 0
+    edges.sort(key=lambda arr: (-float(np.mean(arr[:, 1])), float(np.mean(arr[:, 0]))))
+    return edges
 
-    if ini_b <= fin_b:
-        b_index[ini_b : fin_b + 1] = True
-    else:
-        b_index[: fin_b + 1] = True
-        b_index[ini_b:] = True
 
-    return t_index, b_index
+def shared_boundary_edge_from_features(
+    sector_features: list[dict],
+    other_features: list[dict],
+    altitude_band: float,
+) -> np.ndarray:
+    edges = shared_boundary_edges_from_features(sector_features, other_features, altitude_band)
+    if not edges:
+        return np.empty((0, 2), dtype=float)
+    if len(edges) == 1:
+        return edges[0]
+    return max(edges, key=lambda arr: LineString(arr).length)
+
+
+def _ordered_mask_indices(index: np.ndarray) -> np.ndarray:
+    idx = np.asarray(index, dtype=bool)
+    if not np.any(idx):
+        return np.empty(0, dtype=int)
+
+    n = len(idx)
+    true_idx = np.flatnonzero(idx)
+    if idx[0] and idx[-1] and n > 1:
+        starts = np.where(np.diff(idx.astype(int)) == 1)[0] + 1
+        ends = np.where(np.diff(idx.astype(int)) == -1)[0]
+        if len(starts) > 0 and len(ends) > 0:
+            s = int(starts[0])
+            e = int(ends[0])
+            return np.r_[np.arange(s, n), np.arange(0, e + 1)]
+    return true_idx
+
+
+def _boundary_arc(vertices: np.ndarray, start_idx: int, end_idx: int) -> np.ndarray:
+    n = len(vertices)
+    if n == 0:
+        return np.empty((0, 2), dtype=float)
+    if start_idx <= end_idx:
+        return vertices[start_idx : end_idx + 1]
+    return np.vstack([vertices[start_idx:], vertices[: end_idx + 1]])
+
+
+def geographic_top_bottom_edges(sector_poly: Polygon, s_edge: np.ndarray, d_edge: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    vertices = polygon_vertices(sector_poly)
+    if len(s_edge) == 0 or len(d_edge) == 0 or len(vertices) == 0:
+        return np.empty((0, 2), dtype=float), np.empty((0, 2), dtype=float)
+
+    s_line = LineString(s_edge)
+    d_line = LineString(d_edge)
+    tol = 1e-9
+    s_mask = np.array([s_line.distance(Point(float(x), float(y))) <= tol for x, y in vertices], dtype=bool)
+    d_mask = np.array([d_line.distance(Point(float(x), float(y))) <= tol for x, y in vertices], dtype=bool)
+
+    s_idx = _ordered_mask_indices(s_mask)
+    d_idx = _ordered_mask_indices(d_mask)
+    if len(s_idx) == 0 or len(d_idx) == 0:
+        return np.empty((0, 2), dtype=float), np.empty((0, 2), dtype=float)
+
+    arc1 = _boundary_arc(vertices, int(s_idx[-1]), int(d_idx[0]))
+    arc2 = _boundary_arc(vertices, int(d_idx[-1]), int(s_idx[0]))
+
+    arcs = [arc for arc in (arc1, arc2) if len(arc) >= 2]
+    if len(arcs) != 2:
+        return arc1, arc2
+
+    mean_lat_0 = float(np.mean(arcs[0][:, 1]))
+    mean_lat_1 = float(np.mean(arcs[1][:, 1]))
+    if mean_lat_0 >= mean_lat_1:
+        return arcs[0], arcs[1]
+    return arcs[1], arcs[0]
+
 
 def line_intersection_points(a: np.ndarray, b: np.ndarray) -> list[tuple[float, float]]:
     if len(a) < 2 or len(b) < 2:
@@ -165,8 +300,6 @@ def edge_membership(vertices: np.ndarray, poly: Polygon | None) -> np.ndarray:
     tol = 1e-9
     for i, (x, y) in enumerate(vertices):
         pt = Point(x, y)
-        # Match MATLAB edge logic more closely: edges are shared boundaries,
-        # not arbitrary points inside neighboring sectors.
         out[i] = bnd.distance(pt) <= tol
     return out
 

@@ -29,9 +29,10 @@ def polygonal_only(geom):
 
 
 def load_esos_union(esos_dir: Path) -> object:
-    esos_files = sorted(esos_dir.glob("ESOS*.geojson"))
+    esos_patterns = ("ESOS*.geojson", "Silver*.geojson")
+    esos_files = sorted(p for pattern in esos_patterns for p in esos_dir.glob(pattern))
     if not esos_files:
-        raise ValueError(f"No ESOS files found in {esos_dir}")
+        raise ValueError(f"No ESOS/Silver files found in {esos_dir}")
     geoms = []
     for p in esos_files:
         feat = load_feature(p)
@@ -53,7 +54,7 @@ def main() -> None:
         "--esos-dir",
         type=Path,
         default=Path("code_input/NORTH"),
-        help="Directory with ESOS*.geojson files.",
+        help="Directory with ESOS*.geojson and Silver*.geojson files.",
     )
     parser.add_argument(
         "--in-place",
@@ -108,3 +109,5 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+

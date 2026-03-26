@@ -3,20 +3,26 @@ from __future__ import annotations
 import numpy as np
 from shapely.geometry import LineString, Point
 
+from .io_data import Aircraft
 from .geo import (
     Flow,
     all_triplets,
     combinations2,
-    create_edge,
-    edge_membership,
-    polygon_vertices,
+    geographic_top_bottom_edges,
     sector_and_adjacent_polygons,
-    top_bottom_index,
+    shared_boundary_edges_from_features,
 )
 from .mincut import omincut
 
 
-def flows_sector_k(k: int, main_sectors: list[list[dict]], adjacent_sectors: list[list[dict]]) -> tuple[list, np.ndarray, list[list[Flow]]]:
+def _feature_name(features: list[dict], fallback: str) -> str:
+    if not features:
+        return fallback
+    props = features[0].get("properties", {})
+    return str(props.get("DESIGNATOR") or fallback)
+
+
+def flows_sector_k(k: int, main_sectors: list[list[dict]], adjacent_sectors: list[list[dict]]) -> tuple[list, list[list[tuple[str, object]]], np.ndarray, list[list[Flow]]]:
     sector_k = main_sectors[k]
     low_lim = min(f["properties"]["LOWER_LIMIT_VALUE"] for f in sector_k)
     upp_lim = max(f["properties"]["UPPER_LIMIT_VALUE"] for f in sector_k)
@@ -27,7 +33,13 @@ def flows_sector_k(k: int, main_sectors: list[list[dict]], adjacent_sectors: lis
     n_sec = len(main_sectors)
     n_adj = len(adjacent_sectors)
     sector_ab: list = [None for _ in range(len(a_band))]
+    adjacent_ab: list[list[tuple[str, object]]] = [[] for _ in range(len(a_band))]
     flows_j: list[list[Flow]] = [[] for _ in range(len(a_band))]
+
+    adjacent_names = [
+        _feature_name(features, f"adjacent_{idx + 1}")
+        for idx, features in enumerate(adjacent_sectors)
+    ]
 
     for i, band in enumerate(a_band):
         sectors_pgon, adj_pgon = sector_and_adjacent_polygons(main_sectors, adjacent_sectors, float(band))
@@ -36,31 +48,37 @@ def flows_sector_k(k: int, main_sectors: list[list[dict]], adjacent_sectors: lis
         if sector_poly is None:
             continue
 
-        vertices = polygon_vertices(sector_poly)
-        edge_data = np.zeros((len(vertices), n_sec + n_adj), dtype=bool)
+        adjacent_ab[i] = [
+            (adjacent_names[n], adj_pgon[n])
+            for n in range(n_adj)
+            if adj_pgon[n] is not None
+        ]
 
+        edge_geoms: dict[int, np.ndarray] = {}
+        next_edge_id = 1
         for n in range(n_sec):
             if n == k:
                 continue
-            edge_data[:, n] = edge_membership(vertices, sectors_pgon[n])
+            for edge in shared_boundary_edges_from_features(main_sectors[k], main_sectors[n], float(band)):
+                if len(edge) >= 2:
+                    edge_geoms[next_edge_id] = edge
+                    next_edge_id += 1
         for n in range(n_adj):
-            edge_data[:, n + n_sec] = edge_membership(vertices, adj_pgon[n])
+            for edge in shared_boundary_edges_from_features(main_sectors[k], adjacent_sectors[n], float(band)):
+                if len(edge) >= 2:
+                    edge_geoms[next_edge_id] = edge
+                    next_edge_id += 1
 
-        all_edges = [e + 1 for e in range(n_sec + n_adj) if np.any(edge_data[:, e])]
+        all_edges = sorted(edge_geoms)
         if len(all_edges) < 2:
             continue
 
         forward_flows: list[Flow] = []
         reverse_flows: list[Flow] = []
         for e1, e2 in combinations2(all_edges):
-            idx1 = edge_data[:, e1 - 1]
-            idx2 = edge_data[:, e2 - 1]
-
-            s_edge = create_edge(vertices, idx1)
-            d_edge = create_edge(vertices, idx2)
-            t_idx, b_idx = top_bottom_index(idx1, idx2)
-            t_edge = create_edge(vertices, t_idx)
-            b_edge = create_edge(vertices, b_idx)
+            s_edge = edge_geoms[e1]
+            d_edge = edge_geoms[e2]
+            t_edge, b_edge = geographic_top_bottom_edges(sector_poly, s_edge, d_edge)
 
             om = omincut(sector_poly, t_edge, b_edge)
             triplet_f = (k + 1, e1, e2)
@@ -71,7 +89,7 @@ def flows_sector_k(k: int, main_sectors: list[list[dict]], adjacent_sectors: lis
 
         flows_j[i] = forward_flows + reverse_flows
 
-    return sector_ab, a_band, flows_j
+    return sector_ab, adjacent_ab, a_band, flows_j
 
 
 def wij_ini(flows_j: list[list[Flow]]) -> tuple[np.ndarray, list[tuple[int, int, int]]]:
@@ -144,8 +162,6 @@ def _find_ac_triplet(p_in: np.ndarray, p_out: np.ndarray, a_band: np.ndarray, fl
     lon_out = float(p_out[1])
     lat_out = float(p_out[2])
 
-    # MATLAB builds an extended line at fixed lon span [0, 30] and checks
-    # edge intersections on that line.
     if abs(lon_out - lon_in) < 1e-9:
         x = np.array([lon_in, lon_in], dtype=float)
         y = np.array([lat_in, lat_out], dtype=float)
@@ -170,8 +186,6 @@ def _find_ac_triplet(p_in: np.ndarray, p_out: np.ndarray, a_band: np.ndarray, fl
         tri_idx = j if np.linalg.norm(ps - p0) < np.linalg.norm(pd - p0) else j + half
         return i_band, flow[tri_idx].triplet
 
-    # Fallback: choose flow with closest source/destination boundaries.
-    # This avoids dropping aircraft when exact intersection is numerically unstable.
     pin_pt = Point(lon_in, lat_in)
     pout_pt = Point(lon_out, lat_out)
     best_idx = None
@@ -200,6 +214,47 @@ def _find_ac_triplet(p_in: np.ndarray, p_out: np.ndarray, a_band: np.ndarray, fl
         return i_band, flow[best_idx].triplet
 
     return None
+
+
+def trajectories_for_triplet(
+    t_ini: float,
+    t_fin: float,
+    p_in: np.ndarray,
+    p_out: np.ndarray,
+    aircraft_in: list[Aircraft],
+    a_band: np.ndarray,
+    flows_j: list[list[Flow]],
+    target_triplet: tuple[int, int, int],
+) -> list[np.ndarray]:
+    if len(p_in) == 0 or not aircraft_in:
+        return []
+
+    ac_idx = (t_ini <= p_out[:, 0]) & (t_fin >= p_in[:, 0])
+    p_in_t = p_in[ac_idx]
+    p_out_t = p_out[ac_idx]
+    ac_t = [aircraft_in[i] for i, keep in enumerate(ac_idx) if keep]
+
+    trajectories: list[np.ndarray] = []
+    for row_in, row_out, ac in zip(p_in_t, p_out_t, ac_t):
+        found = _find_ac_triplet(row_in, row_out, a_band, flows_j)
+        if found is None:
+            continue
+        _, tri = found
+        if tri != target_triplet:
+            continue
+
+        wp = ac.wp
+        inside = wp[(wp[:, 0] > row_in[0]) & (wp[:, 0] < row_out[0]), 1:3]
+        segment = np.vstack([row_in[1:3], inside, row_out[1:3]])
+        if len(segment) >= 2:
+            dedup = [segment[0]]
+            for pt in segment[1:]:
+                if not np.allclose(pt, dedup[-1], atol=1e-9):
+                    dedup.append(pt)
+            if len(dedup) >= 2:
+                trajectories.append(np.asarray(dedup, dtype=float))
+
+    return trajectories
 
 
 def wj(

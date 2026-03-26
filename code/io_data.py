@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import json
@@ -22,6 +21,32 @@ class Aircraft:
 class CostObstacle:
     polygon: Polygon
     altitude_ft: float
+    points: np.ndarray
+
+
+def _component_to_polygon(rr: np.ndarray, cc: np.ndarray, lats: np.ndarray, lons: np.ndarray) -> Polygon | None:
+    pts = np.array([(float(lons[c]), float(lats[r])) for r, c in zip(rr, cc)], dtype=float)
+    pts = np.unique(pts, axis=0)
+    if pts.shape[0] < 3:
+        return None
+
+    hull = MultiPoint(pts).convex_hull
+    if hull.is_empty:
+        return None
+    if hull.geom_type == "Polygon":
+        poly = hull
+    elif hull.geom_type == "MultiPolygon":
+        poly = max(hull.geoms, key=lambda p: p.area)
+    else:
+        return None
+
+    if not poly.is_valid:
+        poly = poly.buffer(0)
+    if poly.is_empty:
+        return None
+    if poly.geom_type == "MultiPolygon":
+        poly = max(poly.geoms, key=lambda p: p.area)
+    return poly if poly.area > 0 else None
 
 
 def load_geojson_feature(path: Path) -> dict:
@@ -31,28 +56,19 @@ def load_geojson_feature(path: Path) -> dict:
     return payload["features"][0]
 
 
-def build_main_sector(data_dir: Path, target_fl: int) -> list[list[dict]]:
-    feature = load_geojson_feature(data_dir / "ESMM31.geojson")
+def build_main_sector(data_dir: Path, target_fl: int, sector_filename: str) -> list[list[dict]]:
+    feature = load_geojson_feature(data_dir / sector_filename)
     feature["properties"]["LOWER_LIMIT_VALUE"] = target_fl - 5
     feature["properties"]["UPPER_LIMIT_VALUE"] = target_fl + 5
     return [[feature]]
 
 
-def build_adjacent_sectors(data_dir: Path) -> list[list[dict]]:
-    names = [
-        "ESMM41.geojson",
-        "ESMM53.geojson",
-        "ESMM54.geojson",
-        "ESMM61.geojson",
-        "ESMM91.geojson",
-        "ESMMW1.geojson",
-        "DENMARK_DUMMY.geojson",
-    ]
-    return [[load_geojson_feature(data_dir / n)] for n in names]
+def build_adjacent_sectors(data_dir: Path, filenames: tuple[str, ...]) -> list[list[dict]]:
+    return [[load_geojson_feature(data_dir / name)] for name in filenames]
 
 
-def read_trajectories(data_dir: Path) -> list[Aircraft]:
-    path = data_dir / "original_all_flights_in_ESMM31_day28_extended.csv"
+def read_trajectories(data_dir: Path, trajectory_filename: str) -> list[Aircraft]:
+    path = data_dir / trajectory_filename
     df = pd.read_csv(path, sep=r"\s+", dtype=str)
 
     required = {"id", "timestamp", "latitude", "longitude", "altitude"}
@@ -99,14 +115,17 @@ def _hourly_keys(t0: datetime, t1: datetime) -> list[str]:
         cur = (pd.Timestamp(cur) + pd.Timedelta(hours=1)).to_pydatetime()
     return keys
 
+
 def get_contrail_polygons(
     lower_fl: int,
     upper_fl: int,
     t0: datetime,
     t1: datetime,
     data_dir: Path,
+    cost_filename: str,
+    threshold: float,
 ) -> list[list[CostObstacle]]:
-    path = data_dir / "grid_era5_smoothed_day28_ESMM31.csv"
+    path = data_dir / cost_filename
     df = pd.read_csv(path, dtype=str)
 
     required = {"latitude", "longitude", "cost", "altitude", "timestamp"}
@@ -123,7 +142,6 @@ def get_contrail_polygons(
     upper_ft = upper_fl * 100
     df = df[(df["altitude"] >= lower_ft) & (df["altitude"] <= upper_ft)]
 
-    threshold = 0.7
     keys = _hourly_keys(t0, t1)
     steps = max(0, len(keys) - 1)
     out: list[list[CostObstacle]] = [[] for _ in range(steps)]
@@ -159,20 +177,11 @@ def get_contrail_polygons(
                 if len(rr) < 3:
                     continue
 
-                pts = [(float(lons[c]), float(lats[r])) for r, c in zip(rr, cc)]
-                hull = MultiPoint(pts).convex_hull
-                if hull.is_empty:
-                    continue
-                if hull.geom_type == "Polygon":
-                    poly = hull
-                elif hull.geom_type == "MultiPolygon":
-                    poly = max(hull.geoms, key=lambda p: p.area)
-                else:
+                poly = _component_to_polygon(rr, cc, lats, lons)
+                if poly is None or poly.area <= 0:
                     continue
 
-                if poly.area <= 0:
-                    continue
-
-                out[i].append(CostObstacle(polygon=poly, altitude_ft=float(alt_ft)))
+                pts = np.array([(float(lons[c]), float(lats[r])) for r, c in zip(rr, cc)], dtype=float)
+                out[i].append(CostObstacle(polygon=poly, altitude_ft=float(alt_ft), points=pts))
 
     return out
