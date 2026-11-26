@@ -69,6 +69,8 @@ def _ascr_k(
                 plot_mincut_fl=settings.plot_mincut_fl,
                 plot_mincut_trajectories=settings.plot_mincut_trajectories,
                 plot_contrail_dots=settings.plot_contrail_dots,
+                plot_t_b_mincut=settings.plot_t_b_mincut,
+                plot_adj_sectors=settings.plot_adj_sectors,
                 output_root=settings.output_root,
                 nowcast=settings.nowcast,
             )

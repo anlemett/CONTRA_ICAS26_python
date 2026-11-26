@@ -10,18 +10,22 @@ from code.config import Settings
 from code.core import run_main
 
 #CONTRA_CASE = "SOUTH"
-#LOWER_FL = 370
-#UPPER_FL = 410
+#LOWER_FL = 380 #370
+#UPPER_FL = 380 #410
 CONTRA_CASE = "NORTH"
-LOWER_FL = 200
-UPPER_FL = 400
-PLOT_MINCUT_TRAJECTORIES = True
+LOWER_FL = 330 #200
+UPPER_FL = 330 #400
+PLOT_MINCUT_TRAJECTORIES = False
 PLOT_CONTRAIL_DOTS = False
+PLOT_T_B_MINCUT = True
+PLOT_ADJ_SECTORS = False
 
 def main() -> None:
     os.environ["CONTRA_CASE"] = CONTRA_CASE
     os.environ["CONTRA_PLOT_MINCUT_TRAJECTORIES"] = "1" if PLOT_MINCUT_TRAJECTORIES else "0"
     os.environ["CONTRA_PLOT_CONTRAIL_DOTS"] = "1" if PLOT_CONTRAIL_DOTS else "0"
+    os.environ["CONTRA_PLOT_T_B_MINCUT"] = "1" if PLOT_T_B_MINCUT else "0"
+    os.environ["CONTRA_PLOT_ADJ_SECTORS"] = "1" if PLOT_ADJ_SECTORS else "0"
     if LOWER_FL is not None or UPPER_FL is not None:
         if LOWER_FL is None or UPPER_FL is None:
             raise ValueError("Set both LOWER_FL and UPPER_FL, or leave both as None.")

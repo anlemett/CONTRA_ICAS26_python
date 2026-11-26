@@ -205,7 +205,7 @@ def wmincut(sector_polygon: Polygon, t_edge: np.ndarray, b_edge: np.ndarray, wea
     return path, length, t_xy, b_xy, weather_xy, edges, weights, ng
 
 
-def wmincut_wrapper(sector_polygon: Polygon, adjacent_sectors, t_edge: np.ndarray, b_edge: np.ndarray, cost_obstacles, flow_trajectories, h: float, t_index: int, time_label: str, plot_mincut: bool, plot_mincut_fl: int | None, plot_mincut_trajectories: bool, plot_contrail_dots: bool, output_root: Path, nowcast: bool) -> float:
+def wmincut_wrapper(sector_polygon: Polygon, adjacent_sectors, t_edge: np.ndarray, b_edge: np.ndarray, cost_obstacles, flow_trajectories, h: float, t_index: int, time_label: str, plot_mincut: bool, plot_mincut_fl: int | None, plot_mincut_trajectories: bool, plot_contrail_dots: bool, plot_t_b_mincut: bool, plot_adj_sectors: bool, output_root: Path, nowcast: bool) -> float:
     cost_polygons = [w.polygon for w in cost_obstacles]
     path, length, t_xy, b_xy, weather_xy, edges, weights, ng = wmincut(sector_polygon, t_edge, b_edge, cost_polygons, nowcast=nowcast)
 
@@ -222,23 +222,24 @@ def wmincut_wrapper(sector_polygon: Polygon, adjacent_sectors, t_edge: np.ndarra
     fig, ax = plt.subplots(figsize=(8, 8))
     c = sector_polygon.centroid
     sp = _project_polygon(sector_polygon, c.y, c.x)
-    for idx, (adj_name, adj_poly) in enumerate(adjacent_sectors):
-        if adj_poly is None or adj_poly.is_empty:
-            continue
-        if adj_poly.geom_type == "Polygon":
-            geoms = [adj_poly]
-        elif adj_poly.geom_type == "MultiPolygon":
-            geoms = [g for g in adj_poly.geoms if g.area > 0]
-        else:
-            geoms = []
-        facecolor, alpha = _adjacent_style(adj_name, idx)
-        for geom in geoms:
-            adj_xy = _project_polygon(geom, c.y, c.x)
-            if len(adj_xy) == 0:
+    if plot_adj_sectors:
+        for idx, (adj_name, adj_poly) in enumerate(adjacent_sectors):
+            if adj_poly is None or adj_poly.is_empty:
                 continue
-            adj_closed = np.vstack([adj_xy, adj_xy[0]])
-            ax.fill(adj_closed[:, 0], adj_closed[:, 1], facecolor=facecolor, alpha=alpha, edgecolor="none", zorder=0)
-            ax.plot(adj_closed[:, 0], adj_closed[:, 1], color="black", linewidth=1.2, zorder=1)
+            if adj_poly.geom_type == "Polygon":
+                geoms = [adj_poly]
+            elif adj_poly.geom_type == "MultiPolygon":
+                geoms = [g for g in adj_poly.geoms if g.area > 0]
+            else:
+                geoms = []
+            facecolor, alpha = _adjacent_style(adj_name, idx)
+            for geom in geoms:
+                adj_xy = _project_polygon(geom, c.y, c.x)
+                if len(adj_xy) == 0:
+                    continue
+                adj_closed = np.vstack([adj_xy, adj_xy[0]])
+                ax.fill(adj_closed[:, 0], adj_closed[:, 1], facecolor=facecolor, alpha=alpha, edgecolor="none", zorder=0)
+                ax.plot(adj_closed[:, 0], adj_closed[:, 1], color="black", linewidth=1.2, zorder=1)
 
     sp_closed = np.vstack([sp, sp[0]])
     ax.fill(sp_closed[:, 0], sp_closed[:, 1], facecolor="#7fa6c6", alpha=0.35, edgecolor="none", zorder=1)
@@ -260,8 +261,9 @@ def wmincut_wrapper(sector_polygon: Polygon, adjacent_sectors, t_edge: np.ndarra
             return
         ax.plot(edge_xy[:, 0], edge_xy[:, 1], color=color, linewidth=2, zorder=7)
 
-    plot_boundary(t_xy, "blue")
-    plot_boundary(b_xy, "red")
+    if plot_t_b_mincut:
+        plot_boundary(t_xy, "blue")
+        plot_boundary(b_xy, "red")
 
     for w in weather_xy:
         ax.fill(
@@ -328,48 +330,70 @@ def wmincut_wrapper(sector_polygon: Polygon, adjacent_sectors, t_edge: np.ndarra
             return b_xy
         return weather_xy[node_id - 2]
 
-    for i in range(len(path) - 1):
-        u = min(path[i], path[i + 1])
-        v = max(path[i], path[i + 1])
-        idx = edges.index((u, v))
-        if weights[idx] == 0:
-            continue
-        _, p1, p2 = boundary_to_boundary_distance(node_poly(path[i]), node_poly(path[i + 1]))
-        line, = ax.plot(
-            [p1[0], p2[0]],
-            [p1[1], p2[1]],
-            linestyle="--",
-            color="#ffb000",
-            linewidth=2.6,
-            zorder=8,
-            solid_capstyle="round",
-        )
-        line.set_path_effects([pe.Stroke(linewidth=4.0, foreground="black"), pe.Normal()])
-        ax.scatter([p1[0], p2[0]], [p1[1], p2[1]], s=16, c="#ffb000", edgecolors="black", linewidths=0.6, zorder=9)
+    if plot_t_b_mincut:
+        for i in range(len(path) - 1):
+            u = min(path[i], path[i + 1])
+            v = max(path[i], path[i + 1])
+            idx = edges.index((u, v))
+            if weights[idx] == 0:
+                continue
+            _, p1, p2 = boundary_to_boundary_distance(node_poly(path[i]), node_poly(path[i + 1]))
+            line, = ax.plot(
+                [p1[0], p2[0]],
+                [p1[1], p2[1]],
+                linestyle="--",
+                color="#ffb000",
+                linewidth=2.6,
+                zorder=8,
+                solid_capstyle="round",
+            )
+            line.set_path_effects([pe.Stroke(linewidth=4.0, foreground="black"), pe.Normal()])
+            ax.scatter([p1[0], p2[0]], [p1[1], p2[1]], s=16, c="#ffb000", edgecolors="black", linewidths=0.6, zorder=9)
 
     ax.set_aspect("equal", adjustable="box")
     ax.axis("off")
-    fig.savefig(out_dir / f"{base_name}_map.png", dpi=200, bbox_inches="tight")
+    fig.savefig(out_dir / f"{base_name}_map.png", dpi=400, bbox_inches="tight")
     plt.close(fig)
 
     g = nx.Graph()
     for (u, v), w in zip(edges, weights):
         g.add_edge(u, v, weight=round(float(w), 1))
+    node_labels = {}
+    next_label = 1
+    for n in sorted(g.nodes()):
+        if n == 1:
+            node_labels[n] = "T"
+        elif n == ng:
+            node_labels[n] = "B"
+        else:
+            node_labels[n] = str(next_label)
+            next_label += 1
 
-    fig2, ax2 = plt.subplots(figsize=(9, 5.2))
+    vertex_label_font_size = 22
+    edge_weight_font_size = 16
+
+    fig2, ax2 = plt.subplots(figsize=(8, 4.6))
     pos = nx.spring_layout(g, seed=7, k=1.25)
     # Stretch layout horizontally so dense graphs read better.
     for n in pos:
         pos[n] = np.array([1.35 * pos[n][0], pos[n][1]])
-    path_edges = [(path[i], path[i + 1]) for i in range(len(path) - 1)]
+    path_edges = [(path[i], path[i + 1]) for i in range(len(path) - 1)] if plot_t_b_mincut else []
 
     max_path_edge = None
     if path_edges:
         max_path_edge = max(path_edges, key=lambda e: g.get_edge_data(e[0], e[1])["weight"])
 
     # Draw graph without the max-path edge in the straight-edge layer.
-    nx.draw_networkx_nodes(g, pos=pos, ax=ax2, node_size=600)
-    nx.draw_networkx_labels(g, pos=pos, ax=ax2, font_size=9)
+    nx.draw_networkx_nodes(
+        g,
+        pos=pos,
+        ax=ax2,
+        node_size=600,
+        node_color="white",
+        edgecolors="black",
+        linewidths=1.0,
+    )
+    nx.draw_networkx_labels(g, pos=pos, labels=node_labels, ax=ax2, font_size=vertex_label_font_size)
     base_edges = list(g.edges())
     if max_path_edge is not None:
         base_edges = [e for e in base_edges if not ({e[0], e[1]} == {max_path_edge[0], max_path_edge[1]})]
@@ -398,7 +422,7 @@ def wmincut_wrapper(sector_polygon: Polygon, adjacent_sectors, t_edge: np.ndarra
         to_center = graph_center - mid
         sign = -1.0 if float(np.dot(normal, to_center)) > 0 else 1.0
         label_pos = mid + 0.045 * normal * sign
-        ax2.text(label_pos[0], label_pos[1], str(dct["weight"]), fontsize=8, ha="center", va="center")
+        ax2.text(label_pos[0], label_pos[1], str(dct["weight"]), fontsize=edge_weight_font_size, ha="center", va="center")
 
     if max_path_edge is not None and g.has_edge(*max_path_edge):
         u, v = max_path_edge
@@ -427,13 +451,13 @@ def wmincut_wrapper(sector_polygon: Polygon, adjacent_sectors, t_edge: np.ndarra
             arrowstyle="-",
             connectionstyle=f"arc3,rad={arc_rad}",
         )
-        label_pos = mid + 0.015 * normal * rad_sign
+        label_pos = mid - 0.5 * arc_rad * norm * normal
         wtxt = str(g.get_edge_data(u, v)["weight"])
-        ax2.text(label_pos[0], label_pos[1], wtxt, fontsize=8, ha="center", va="center")
+        ax2.text(label_pos[0], label_pos[1], wtxt, fontsize=edge_weight_font_size, ha="center", va="center")
 
     ax2.set_axis_off()
-    ax2.margins(x=0.24, y=0.12)
-    fig2.savefig(out_dir / f"{base_name}_graph.png", dpi=200, bbox_inches="tight")
+    ax2.margins(x=0.06, y=0.04)
+    fig2.savefig(out_dir / f"{base_name}_graph.png", dpi=400, bbox_inches="tight", pad_inches=0.03)
     plt.close(fig2)
 
     return length

@@ -23,6 +23,8 @@ class Settings:
     plot_mincut_fl: int | None = None
     plot_mincut_trajectories: bool = False
     plot_contrail_dots: bool = True
+    plot_t_b_mincut: bool = True
+    plot_adj_sectors: bool = True
     nowcast: bool = True
     main_sector_filename: str = ""
     adjacent_sector_filenames: tuple[str, ...] = ()
@@ -73,7 +75,7 @@ class Settings:
                 ),
                 "trajectory_filename": "original_all_flights_in_ESMM31_day28_extended.csv",
                 "cost_filename": "grid_era5_smoothed_day28_ESMM31.csv",
-                "cost_threshold": 0.7,
+                "cost_threshold": 0.7, #default: 0.7
                 "analysis_start_utc": datetime(2024, 1, 28, 18, 0, 0, tzinfo=timezone.utc),
                 "minute_offsets": (0, 60),
             },
@@ -97,7 +99,7 @@ class Settings:
                 ),
                 "trajectory_filename": "original_all_flights_in_ESOSK1_day21.csv",
                 "cost_filename": "grid_era5_day21_ESOSK1_smooth.csv",
-                "cost_threshold": 0.3,
+                "cost_threshold": 0.2, #default: 0.2
                 "analysis_start_utc": datetime(2024, 1, 21, 11, 0, 0, tzinfo=timezone.utc),
                 "minute_offsets": (0, 60),
             },
@@ -132,6 +134,8 @@ class Settings:
             plot_mincut_fl=plot_mincut_fl,
             plot_mincut_trajectories=os.getenv("CONTRA_PLOT_MINCUT_TRAJECTORIES", "0") in {"1", "true", "True"},
             plot_contrail_dots=os.getenv("CONTRA_PLOT_CONTRAIL_DOTS", "1") in {"1", "true", "True"},
+            plot_t_b_mincut=os.getenv("CONTRA_PLOT_T_B_MINCUT", "1") in {"1", "true", "True"},
+            plot_adj_sectors=os.getenv("CONTRA_PLOT_ADJ_SECTORS", "1") in {"1", "true", "True"},
             nowcast=os.getenv("CONTRA_NOWCAST", "1") in {"1", "true", "True"},
             main_sector_filename=defaults["main_sector_filename"],
             adjacent_sector_filenames=defaults["adjacent_sector_filenames"],
